@@ -1,3 +1,9 @@
+## 8-4.0.0pre 2026-12-22 <code at nfrastack dot com>
+
+   ### Added
+      - NFX
+      - Redis 8.12.2
+
 ## 8-3.0.9 2026-11-23 <code at nfrastack dot com>
 
    ### Added
