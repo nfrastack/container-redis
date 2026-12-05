@@ -17,8 +17,9 @@ LABEL \
         org.opencontainers.image.licenses="MIT"
 
 ARG \
-    REDIS_VERSION="8.12.0" \
-    REDIS_REPO_URL="https://github.com/redis/redis"
+    REDIS_VERSION="8.12.2" \
+    REDIS_REPO_URL="https://github.com/redis/redis" \
+    GIT_SHA
 
 COPY CHANGELOG.md /usr/src/container/CHANGELOG.md
 COPY LICENSE /usr/src/container/LICENSE
@@ -29,8 +30,16 @@ ENV \
     IMAGE_REPO_URL="https://github.com/nfrastack/container-redis/"
 
 RUN echo "" && \
+    set -a && \
+    eval "$(nfx info)" && \
+    BUILD_ENV=" \
+                container/CONTAINER_ENABLE_SCHEDULING=TRUE \
+                container/CONTAINER_ENABLE_LOGROTATE=TRUE \
+            " && \
+    nfx build log image && \
     REDIS_BUILD_DEPS_ALPINE=" \
                                 coreutils \
+                                curl \
                                 g++ \
                                 gcc \
                                 linux-headers \
@@ -38,6 +47,7 @@ RUN echo "" && \
                                 musl-dev \
                                 openssl-dev \
                                 tar \
+                                wget \
                             " \
                             && \
     \
@@ -77,16 +87,17 @@ RUN echo "" && \
                                     " && \
     \
     REDIS_RUN_DEPS_ALPINE=" \
-                            setpriv \
+                            libcrypto3 \
+                            libgcc \
+                            libssl3 \
+                            libstdc++ \
                           " \
                           && \
     \
-    source /container/base/functions/container/build && \
-    container_build_log image && \
-    create_user redis 6379 redis 6379 /dev/null && \
-    package update && \
-    package upgrade && \
-    package install \
+    nfx user add --uid 6379 --gid 6379 --group redis --home /dev/null --shell /sbin/nologin redis && \
+    nfx package update && \
+    nfx package upgrade && \
+    nfx package install \
                         REDIS_BUILD_DEPS \
                         REDIS_MODULE_BUILD_DEPS \
                         REDIS_RUN_DEPS \
@@ -99,52 +110,34 @@ RUN echo "" && \
                                                 ramp-packer \
                                                 toml \
                                                 && \
-	clone_git_repo "${REDIS_REPO_URL}" "${REDIS_VERSION}" && \
+	nfx build repo clone "${REDIS_REPO_URL}" "${REDIS_VERSION}" /usr/src/redis && \
+	cd /usr/src/redis && \
 	PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --upgrade setuptools && PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --upgrade pip && PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q addict toml jinja2 ramp-packer && \
 	\
-    case "$(container_info arch)" in \
-        x86_64) \
-            build_arch="x86_64-linux-gnu" ; \
-            lg_page="--with-lg-page=12" ;; \
-    \
-        aarch64) \
-            build_arch="aarch64-linux-gnu" ; \
-            lg_page="--with-lg-page=16" ;; \
-        *) : ;; \
-    esac; \
-    \
-    jemalloc_flags="--build ${build_arch} ${lg_page} --with-lg-hugepage=21" && \
-    grep -E '^ *createBoolConfig[(]"protected-mode",.*, *1 *,.*[)],$' src/config.c && \
+	grep -E '^ *createBoolConfig[(]"protected-mode",.*, *1 *,.*[)],$' src/config.c && \
 	sed -ri 's!^( *createBoolConfig[(]"protected-mode",.*, *)1( *,.*[)],)$!\10\2!' src/config.c && \
 	grep -E '^ *createBoolConfig[(]"protected-mode",.*, *0 *,.*[)],$' src/config.c && \
 	\
-    #grep -F 'cd jemalloc && ./configure ' /usr/src/redis/deps/Makefile; \
-	#sed -ri 's!cd jemalloc && ./configure !&'"$jemalloc_flags"' !' /usr/src/redis/deps/Makefile && \
-	#grep -F "cd jemalloc && ./configure $jemalloc_flags " /usr/src/redis/deps/Makefile && \
 	\
-    export \
-            BUILD_TLS=yes \
-            BUILD_WITH_MODULES=yes \
-            INSTALL_RUST_TOOLCHAIN=yes \
+    BUILD_TLS=yes \
+            BUILD_WITH_MODULES=no \
+            INSTALL_RUST_TOOLCHAIN=no \
             DISABLE_WERRORS=yes \
 	        PATH="/usr/lib/llvm21/bin:$PATH" \
             RUST_DYN_CRT=1 \
             && \
     \
-    if [ -f /usr/src/redis/modules/modules.yaml ]; then \
-        make -C /usr/src/redis modules-update; \
-    else \
-        make -C /usr/src/redis/modules/redisjson get_source; \
-    fi && \
-    if [ -f /usr/src/redis/modules/redisjson/src/Makefile ]; then \
-        sed -i 's/^RUST_FLAGS=$/RUST_FLAGS += -C target-feature=-crt-static/' /usr/src/redis/modules/redisjson/src/Makefile; \
-        grep -E 'RUST_FLAGS' /usr/src/redis/modules/redisjson/src/Makefile; \
-    fi && \
-    #make -C /usr/src/redis/modules/redisearch get_source && \
-    #sed -i "1i#\!/usr/bin/env bash" /usr/src/redis/modules/redisearch/src/deps/VectorSimilarity/deps/ScalableVectorSearch/cmake/patches/apply_patch_toml.sh && \
-    make -j "$(nproc)" all && \
-    make install && \
-    if [ -f /usr/src/redis/modules/modules.yaml ]; then \
+    mkdir -p /usr/src/redis/src/cachedObjs && \
+    ( cd /usr/src/redis/src && sh mkreleasehdr.sh ) && \
+    ( make -j$(grep -c ^processor /proc/cpuinfo) MALLOC=libc redis-server redis-cli redis-benchmark || \
+      make -j1 MALLOC=libc redis-server redis-cli redis-benchmark ) || exit 1; \
+    ( cd /usr/src/redis && cp -f src/redis-server src/redis-cli src/redis-benchmark /usr/local/bin/ ) && \
+    ln -sf redis-server /usr/local/bin/redis-check-rdb && \
+    ln -sf redis-server /usr/local/bin/redis-check-aof && \
+    ln -sf redis-server /usr/local/bin/redis-sentinel && \
+    ls /usr/local/bin/redis-server >/dev/null || (echo "redis install failed: binaries missing" >&2; exit 1); \
+    strip /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/redis-benchmark && \
+    if [ "${REDIS_BUILD_MODULES:-no}" = "yes" ] && [ -f /usr/src/redis/modules/modules.yaml ]; then \
         for _mod in /usr/src/redis/modules/*/; do \
             if [ -d "${_mod}src" ]; then \
                 make -C "${_mod}" -f /usr/src/redis/modules/common.mk install || exit 1; \
@@ -152,7 +145,7 @@ RUN echo "" && \
         done; \
     fi && \
     mkdir -p /data && \
-    make -C /usr/src/redis/modules clean_environment INSTALL_RUST_TOOLCHAIN=yes || true; \
+    make -C /usr/src/redis/modules clean_environment INSTALL_RUST_TOOLCHAIN=no || true; \
     if [ -x /usr/local/lib/rustlib/uninstall.sh ]; then /usr/local/lib/rustlib/uninstall.sh; fi; \
     rm -rf \
            /root/.cargo \
@@ -160,17 +153,18 @@ RUN echo "" && \
            /usr/src/redis/modules/rust-* \
            && \
     make -C /usr/src/redis distclean && \
-    chown redis:redis /data && \
-    container_build_log add "Redis" "${REDIS_VERSION}" "${REDIS_REPO_URL}" && \
-    package install \
+    nfx file create-folder --owner redis:redis /data && \
+    nfx build log add "Redis" "${REDIS_VERSION}" "${REDIS_REPO_URL}" && \
+    nfx package install \
                         REDIS_RUN_DEPS \
-                        SCANNED_RUNTIME_DEPS \
                         && \
-    package remove \
+    nfx package remove \
                         REDIS_BUILD_DEPS \
                         REDIS_MODULE_BUILD_DEPS \
                         && \
-    package cleanup
+    nfx package cleanup && \
+    ls /usr/local/bin/redis-server && \
+    nfx build sbom snapshot
 
 EXPOSE 6379
 

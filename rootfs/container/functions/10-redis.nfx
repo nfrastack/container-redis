@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+#
+# SPDX-License-Identifier: MIT
+
+[func.redis_data]
+[func.redis_data.body.main]
+op = create_folder
+path = ${DATA_PATH}
+owner = ${REDIS_USER}:${REDIS_GROUP}
+mode = 700
+
+[func.redis_socket]
+[func.redis_socket.body.main]
+op = create_folder
+path = ${SOCKET_PATH}
+owner = ${REDIS_USER}:${REDIS_GROUP}
+mode = ${SOCKET_PERMISSIONS}
+
+[func.redis_logs_off]
+[func.redis_logs_off.body.main]
+op = env
+set = ENABLE_LOGS=FALSE
+
+[func.redis_logdir]
+[func.redis_logdir.body.main]
+op = create_folder
+path = ${LOG_PATH}
+owner = ${REDIS_USER}:${REDIS_GROUP}
+mode = 700
+
+[func.redis_args_logs]
+[func.redis_args_logs.body.main]
+op = env
+set = redis_logs=--logfile ${LOG_PATH%/}/${LOG_FILE}
+
+[func.redis_args_persistence]
+[func.redis_args_persistence.body.main]
+op = env
+set = redis_persistence=--appendonly yes
+
+[func.redis_args_socket]
+[func.redis_args_socket.body.main]
+op = env
+set = redis_socket=--unixsocket ${SOCKET_PATH%/}/${SOCKET_FILE} --unixsocketperm ${SOCKET_PERMISSIONS}
+
+[func.redis_zabbix]
+[func.redis_zabbix.body.main]
+op = write_file
+file = ${ZABBIX_CONFIG_PATH}/${ZABBIX_CONFIG_FILE}.d/nfrastack_redis.conf
+text = "# Zabbix Redis Configuration - Automatically Generated"
+text = "# Autoregister=redis"
+
+[func.redis_zabbix_modern]
+[func.redis_zabbix_modern.body.main]
+op = write_file
+append = true
+file = ${ZABBIX_CONFIG_PATH}/${ZABBIX_CONFIG_FILE}.d/nfrastack_redis.conf
+text = Plugins.Redis.Sessions.${ZABBIX_SESSION_NAME}.Uri=tcp://localhost:${REDIS_PORT}
+
+[func.redis_zabbix_pass]
+[func.redis_zabbix_pass.body.main]
+op = write_file
+append = true
+file = ${ZABBIX_CONFIG_PATH}/${ZABBIX_CONFIG_FILE}.d/nfrastack_redis.conf
+text = Plugins.Redis.Sessions.${ZABBIX_SESSION_NAME}.Password=${REDIS_PASS}
